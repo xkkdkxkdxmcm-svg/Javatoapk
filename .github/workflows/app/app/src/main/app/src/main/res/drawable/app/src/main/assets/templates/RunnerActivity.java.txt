@@ -1,0 +1,196 @@
+package javatoapk.gen;
+
+import android.app.Activity;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.method.ScrollingMovementMethod;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.concurrent.LinkedBlockingQueue;
+
+/** JavaToAPK tarafından üretilen konsol çalıştırıcı: main() çıktısını ekranda gösterir, System.in'e giriş verir. */
+public class RunnerActivity extends Activity {
+    private static final String MAIN_CLASS = "__MAIN_CLASS__";
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final LinkedBlockingQueue<Integer> stdin = new LinkedBlockingQueue<>();
+    private TextView output;
+    private ScrollView scroll;
+    private EditText input;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xFF111418);
+
+        scroll = new ScrollView(this);
+        output = new TextView(this);
+        output.setTextColor(0xFFE6E6E6);
+        output.setTypeface(Typeface.MONOSPACE);
+        output.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        output.setTextIsSelectable(true);
+        output.setPadding((int) (12 * d), (int) (12 * d), (int) (12 * d), (int) (12 * d));
+        scroll.addView(output);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        input = new EditText(this);
+        input.setHint("System.in girişi");
+        input.setHintTextColor(0xFF777777);
+        input.setTextColor(0xFFFFFFFF);
+        input.setSingleLine(true);
+        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        Button send = new Button(this);
+        send.setText("Gönder");
+        bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
+        bar.addView(send, new LinearLayout.LayoutParams(-2, -2));
+        root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        setContentView(root);
+
+        View.OnClickListener sendListener = new View.OnClickListener() {
+            @Override public void onClick(View v) { sendInput(); }
+        };
+        send.setOnClickListener(sendListener);
+        input.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(TextView v, int id, KeyEvent e) {
+                sendInput();
+                return true;
+            }
+        });
+
+        final PrintStream out = new PrintStream(new UiStream(false), true);
+        final PrintStream err = new PrintStream(new UiStream(true), true);
+        System.setOut(out);
+        System.setErr(err);
+        System.setIn(new InputStream() {
+            @Override public int read() throws IOException {
+                try {
+                    return stdin.take();
+                } catch (InterruptedException e) {
+                    return -1;
+                }
+            }
+        });
+
+        Thread t = new Thread(null, new Runnable() {
+            @Override public void run() { runMain(); }
+        }, "main-runner", 16L * 1024 * 1024);
+        t.start();
+    }
+
+    private void sendInput() {
+        String s = input.getText().toString() + "\n";
+        input.setText("");
+        append(s, false);
+        for (byte x : s.getBytes(java.nio.charset.StandardCharsets.UTF_8)) stdin.add(x & 0xFF);
+    }
+
+    private void runMain() {
+        try {
+            Class<?> c = Class.forName(MAIN_CLASS);
+            Method m = find(c);
+            if (m == null) throw new NoSuchMethodException(MAIN_CLASS + " içinde main bulunamadı");
+            m.setAccessible(true);
+            Object target = null;
+            if (!Modifier.isStatic(m.getModifiers())) {
+                java.lang.reflect.Constructor<?> k = c.getDeclaredConstructor();
+                k.setAccessible(true);
+                target = k.newInstance();
+            }
+            if (m.getParameterTypes().length == 1) m.invoke(target, (Object) new String[0]);
+            else m.invoke(target);
+            System.out.flush();
+            append("\n[Program sona erdi]\n", true);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            java.io.StringWriter sw = new java.io.StringWriter();
+            cause.printStackTrace(new java.io.PrintWriter(sw));
+            append("\n" + sw + "\n[Program hata ile sona erdi]\n", true);
+        } catch (Throwable e) {
+            java.io.StringWriter sw = new java.io.StringWriter();
+            e.printStackTrace(new java.io.PrintWriter(sw));
+            append("\n" + sw + "\n[Çalıştırıcı hatası]\n", true);
+        }
+    }
+
+    /** Java 25 başlatma sırası: static main(String[]), static main(), örnek main(String[]), örnek main(). */
+    private static Method find(Class<?> c) {
+        Method[] all = c.getDeclaredMethods();
+        for (int pass = 0; pass < 4; pass++) {
+            boolean wantStatic = pass < 2;
+            boolean wantArgs = pass % 2 == 0;
+            for (Method m : all) {
+                if (!m.getName().equals("main") || m.getReturnType() != void.class) continue;
+                if (Modifier.isPrivate(m.getModifiers())) continue;
+                if (Modifier.isStatic(m.getModifiers()) != wantStatic) continue;
+                Class<?>[] p = m.getParameterTypes();
+                if (wantArgs && p.length == 1 && p[0] == String[].class) return m;
+                if (!wantArgs && p.length == 0) return m;
+            }
+        }
+        return null;
+    }
+
+    private void append(final String s, final boolean err) {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                output.append(s);
+                scroll.post(new Runnable() {
+                    @Override public void run() { scroll.fullScroll(View.FOCUS_DOWN); }
+                });
+            }
+        });
+    }
+
+    private final class UiStream extends OutputStream {
+        private final boolean isErr;
+        private final java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+
+        UiStream(boolean isErr) { this.isErr = isErr; }
+
+        @Override public synchronized void write(int b) {
+            buf.write(b);
+            if (b == '\n') flush();
+        }
+
+        @Override public synchronized void write(byte[] data, int off, int len) {
+            buf.write(data, off, len);
+            flush();
+        }
+
+        @Override public synchronized void flush() {
+            if (buf.size() == 0) return;
+            String s;
+            try {
+                s = buf.toString("UTF-8");
+            } catch (java.io.UnsupportedEncodingException e) {
+                s = buf.toString();
+            }
+            buf.reset();
+            append(s, isErr);
+        }
+    }
+}
