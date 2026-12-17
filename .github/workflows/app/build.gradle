@@ -1,0 +1,80 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.javatoapk.ide'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.javatoapk.ide'
+        minSdk 26
+        // 34: Android 15'in zorunlu kenardan-kenara (edge-to-edge) düzenini istemeyen en yüksek kararlı hedef.
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // android.jar zaten sıkıştırılmış bir arşivdir; cihazda hızlı açılması için saklı (stored) tutulur.
+    androidResources {
+        noCompress 'jar'
+    }
+
+    packaging {
+        resources {
+            excludes.addAll([
+                    'META-INF/LICENSE*', 'META-INF/NOTICE*', 'META-INF/DEPENDENCIES',
+                    'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/INDEX.LIST',
+                    'META-INF/versions/**', 'META-INF/eclipse.inf', 'META-INF/maven/**',
+                    'about.html', 'plugin.properties', 'DebugProbesKt.bin',
+                    'META-INF/com.android.tools/**', 'META-INF/proguard/**',
+                    'META-INF/*.kotlin_module', 'kotlin-tooling-metadata.json'
+            ])
+            pickFirsts.add('META-INF/MANIFEST.MF')
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    sourceSets {
+        main {
+            // SDK'dan kopyalanan android.jar bu klasörden APK'ya eklenir.
+            assets.srcDir(project.layout.buildDirectory.dir('generated/toolchainAssets'))
+        }
+    }
+}
+
+// Cihaz içi derleyicinin standart kütüphane olarak kullanacağı android.jar'ı derleme sırasında
+// SDK'dan alıp uygulamanın assets/toolchain/ klasörüne koyar (depoya ikili dosya eklemek gerekmez).
+def copyAndroidJar = tasks.register('copyAndroidJar', Copy) {
+    from(androidComponents.sdkComponents.sdkDirectory.map { it.dir('platforms/android-35') }) {
+        include 'android.jar'
+    }
+    into(project.layout.buildDirectory.dir('generated/toolchainAssets/toolchain'))
+}
+tasks.named('preBuild').configure { dependsOn(copyAndroidJar) }
+// assets'i okuyan tüm görevler (birleştirme, lint) kopyalama bittikten sonra çalışsın.
+tasks.matching { it.name ==~ /(merge.*Assets|.*[Ll]int.*)/ }.configureEach { dependsOn(copyAndroidJar) }
+
+dependencies {
+    // Eclipse Java derleyicisi (saf Java; Android'de çalışır) — Java 8…25 dil düzeyleri
+    implementation 'org.eclipse.jdt:ecj:3.44.0'
+    // D8/R8: Java bayt kodunu Dalvik (dex) biçimine çevirir ve lambda vb. özellikleri indirger
+    implementation 'com.android.tools:r8:8.13.19'
+    // APK imzalama (v1/v2/v3) ve doğrulama
+    implementation 'com.android.tools.build:apksig:8.13.2'
+}
